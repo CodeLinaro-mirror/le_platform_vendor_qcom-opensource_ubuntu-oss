@@ -28,24 +28,21 @@
 # IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 post_path="/var/lib/dpkg/info"
-package_list=`ls ${post_path}/qti-*.postinst`
+cmd_list=`grep 'update-alternatives --install' ${post_path} -r | grep qti-`
 
-for pkg in ${package_list}
+cmd_run=""
+cmd_num=0
+for cmd in $cmd_list
 do
-  cmd_list=`grep 'update-alternatives --install' ${pkg}`
-
-  cmd_run=""
-  cmd_num=0
-  for cmd in $cmd_list
-  do
-      if [ $cmd_num -gt 6 ];then
-         eval $cmd_run
-         cmd_run=""
-         cmd_num=0
-      fi
-      let cmd_num++
-      echo "cmd_num++:" $cmd_num
-      cmd_run=$cmd_run$cmd" "
-  done
-  eval $cmd_run
+    if [ $cmd_num -gt 7 ];then
+        eval ${cmd_run}" &"
+        cmd_run=""
+        cmd_num=0
+    fi
+    let cmd_num++
+    if [ $cmd_num -ne 1 ];then
+        cmd_run=${cmd_run}${cmd}" "
+    fi
 done
+eval ${cmd_run}" &"
+wait
