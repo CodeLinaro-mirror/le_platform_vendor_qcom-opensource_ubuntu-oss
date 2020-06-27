@@ -29,7 +29,7 @@
 
 function get_oe_file()
 {
-    file_list="update-alternatives/log/2_oe_file.txt"
+    file_list="update-alternatives/config/log/2_oe_file.txt"
     split="Info_Magic: "
     runtime_pkg=$(cat ${1})
     all_recipe_pkg=$(oe-pkgdata-util list-pkgs)
@@ -78,8 +78,8 @@ function get_ubuntu_file()
         tar -xf $ubuntu_tar_file -C update-alternatives/rootfs
         touch update-alternatives/rootfs/ubuntu_tar_file.done
     fi
-    cp update-alternatives/log/3_search_file.txt update-alternatives/rootfs/ -f
-    cp update-alternatives/log/1_oe_pkg_names.txt update-alternatives/rootfs/ -f
+    cp update-alternatives/config/log/3_search_file.txt update-alternatives/rootfs/ -f
+    cp update-alternatives/config/log/1_oe_pkg_names.txt update-alternatives/rootfs/ -f
     cd update-alternatives/rootfs
     fakechroot fakeroot chroot  . /bin/bash -c "apt-get update"
     fakechroot fakeroot chroot  . /bin/bash -c "apt-get install apt-file -y"
@@ -88,13 +88,33 @@ function get_ubuntu_file()
     fakechroot fakeroot chroot  . /bin/bash -c "apt-file list -a arm64 -f 1_oe_pkg_names.txt > $filter_pkg_list"
 
     pkgs=`cat $filter_file_list | awk '{print $1}' | sort | uniq | xargs`
-    rm temp.txt -rf
+    echo "" > temp.txt
     for pkg in $pkgs
     do
         echo ${pkg%?} >> temp.txt
     done
     fakechroot fakeroot chroot  . /bin/bash -c "apt-file list -a arm64 -f temp.txt > $filter_file_list_full"
     rm temp.txt -rf
+    cp $filter_file_list $filter_pkg_list $filter_file_list_full ../config/log/ -f
+}
+
+function check_install()
+{
+    cd update-alternatives/rootfs
+    fakechroot fakeroot chroot  . /bin/bash -c "dpkg -s $1 > temp.txt"
+    if [[ -s temp.txt ]];then
+	rm temp.txt -rf
+	exit 1
+    else
+	rm temp.txt -rf
+	exit 0
+    fi
+}
+
+function get_runtime_pkgs()
+{
+    recipe_pkg=$(cat ${1})
+    oe-pkgdata-util lookup-pkg $recipe_pkg > $1
 }
 
 case $1 in
@@ -104,6 +124,11 @@ case $1 in
     "ubuntu")
 	get_ubuntu_file
     ;;
+    "check-install")
+	check_install $2
+    ;;
+    "runtime_pkgs")
+	get_runtime_pkgs $2
+    ;;
 esac
-
 
