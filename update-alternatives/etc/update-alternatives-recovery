@@ -46,3 +46,21 @@ do
 done
 eval ${cmd_run}" &"
 wait
+
+#Remove the specified files for package change after upgrade or re-install
+rm_conf_file_list=`find /opt/qti/update-alternatives -name "*.conf"`
+
+rm_files_for_qti_packages_config ()
+{
+    for conf_file in ${rm_conf_file_list[@]}; do
+
+        while read line
+        do
+            if [ -f ${line} ]; then
+                rm ${line}
+            fi
+        done < ${conf_file}
+    done
+}
+
+rm_files_for_qti_packages_config
