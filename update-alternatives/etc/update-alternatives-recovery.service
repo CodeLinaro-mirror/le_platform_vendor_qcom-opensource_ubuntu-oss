@@ -27,16 +27,17 @@
 
 [Unit]
 Description=update-alternatives recovery
-After=local-fs.target
-Before=sysinit.target
+After=slices.target
+Before=systemd-udevd.service sysinit.target
 SourcePath=/etc/update-alternatives-recovery
 DefaultDependencies=no
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
+RemainAfterExit=no
 ExecStart=/etc/update-alternatives-recovery
 ExecReload=/etc/update-alternatives-recovery
+ExecStop=/etc/update-alternatives-recovery
 
 [Install]
-WantedBy=sysinit.target
+WantedBy=systemd-udevd.service sysinit.target
