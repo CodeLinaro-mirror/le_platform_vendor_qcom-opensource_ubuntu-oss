@@ -67,7 +67,7 @@ function get_oe_file()
 
 function get_ubuntu_file()
 {
-    ubuntu_tar_file=`pwd`/../downloads/ubuntu-base.done/ubuntu-base-18.04.2-base-arm64.tar.gz
+    ubuntu_tar_file=`pwd`/../downloads/ubuntu-base.done/ubuntu-base-18.04.5-base-arm64.tar.gz
     filter_file_list="4_filter_file.txt"
     filter_file_list_full="5_filter_file_full.txt"
     filter_pkg_list="6_filter_pkg.txt"
