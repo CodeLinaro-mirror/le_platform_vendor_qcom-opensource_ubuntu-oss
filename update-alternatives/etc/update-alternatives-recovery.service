@@ -27,8 +27,6 @@
 
 [Unit]
 Description=update-alternatives recovery
-After=slices.target
-Before=systemd-udevd.service sysinit.target
 SourcePath=/etc/update-alternatives-recovery
 DefaultDependencies=no
 
@@ -39,5 +37,3 @@ ExecStart=/etc/update-alternatives-recovery
 ExecReload=/etc/update-alternatives-recovery
 ExecStop=/etc/update-alternatives-recovery
 
-[Install]
-WantedBy=systemd-udevd.service sysinit.target

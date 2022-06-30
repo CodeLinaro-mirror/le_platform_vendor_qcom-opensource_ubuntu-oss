@@ -39,389 +39,244 @@
 # OSS package information which contains conlict pkg's all files, now runtime_pkg = oss_pkg. 
 #     dic4 = { oss_pkg:[/file1_path /file2_path ...], ... }
 
+from ntpath import join
 import sys, os
 import shutil
-from time import *
+import time
+import urllib3
 import argparse
+import requests
+import re
+from threading import Thread, Lock
+from time import ctime
 parser = argparse.ArgumentParser(description='create update-alternatives files')
 parser.add_argument('--pkg', type=str, default = None, help='input pkg name which defined in your bb file')
 args = parser.parse_args()
 
 status_path = "./tmp-glibc/work/qrb5165_rb5-oe-linux/qti-ubuntu-robotics-image/1.0-r0/rootfs/var/lib/dpkg/status"
-oe_pkg_names = "update-alternatives/config/log/1_oe_pkg_names.txt"
-oe_file_list = "update-alternatives/config/log/2_oe_file.txt"
-search_file_list = "update-alternatives/config/log/3_search_file.txt"
-filter_file_list = "update-alternatives/rootfs/4_filter_file.txt"
-filter_file_list_full = "update-alternatives/rootfs/5_filter_file_full.txt"
-filter_pkg_list = "update-alternatives/rootfs/6_filter_pkg.txt"
-get_files_shell = "./get_files.sh"
-info_magic = "Info_Magic:"
+status_copy = "./update-alternatives/config/status"
+inc_files_location = "./update-alternatives/config/inc/"
+rm_files_location = "./update-alternatives/config/rm/"
+bbappend_files_location = "./update-alternatives/config/bbappend/"
+util_location_word = "compatible with."
+mechanism_name = "update-alternatives-ubuntu_v2"
+version = "focal"
+lock = Lock()
 
-def get_oe_from_status(filename):
+pkg_dict=[] # full: (runtime_pkg: recipe_space_pkg)
+def get_translate_dict_with_util():
+    global pkg_dict
+    util_list_pkgs = os.popen("oe-pkgdata-util list-pkgs").read()
+    if util_list_pkgs.rfind(util_location_word):
+        recipe_space_pkgs = util_list_pkgs[util_list_pkgs.rfind(util_location_word)+len(util_location_word)+1:-1].split('\n')
+    else:
+        recipe_space_pkgs = util_list_pkgs[:-1].split('\n')
+    
+    util_lookup_pkg = os.popen("oe-pkgdata-util lookup-pkg %s" %(" ".join(recipe_space_pkgs))).read()
+    if util_lookup_pkg.rfind(util_location_word):
+        runtime_pkgs = util_lookup_pkg[util_lookup_pkg.rfind(util_location_word)+len(util_location_word)+1:-1].split('\n')
+    else:
+        runtime_pkgs = util_lookup_pkg[:-1].split('\n')
+
+    pkg_dict = dict(list(zip(runtime_pkgs, recipe_space_pkgs)))
+
+
+oe_runtime_pkgs = [] # installed: (runtime_pkg, recipe)
+def get_oepkg_from_status(filename):
     if not os.path.exists(filename):
-        print("Error: %s do not exit!\nPlease run: bitbake qti-ubuntu-robotics-image" % filename)
+        print("Error: %s do not exit!\nPlease run: bitbake qti-ubuntu-focal-robotics-image" % filename)
         exit()
-    f = open(filename, 'r')
-    str1 = f.read()
-    lst = str1.split('\n')
-    i = 0
-    m = 0
-    pkg_names = ""
-        
-    while i < len(lst):
-          if lst[i].find("OE: ") != -1:
-             m = i + 1
-             while i > 0:
-                     i -= 1
-                     if lst[i].find("Package: ") != -1:
-                        pkg_names = pkg_names + lst[i].split()[1] + '\n'
-                        i = m
-                        break
-          else:
-               i += 1
-    with open(oe_pkg_names, 'w') as file_object:
-         file_object.write(pkg_names)
-
-    ret = os.system(get_files_shell + " " + "oe" + " " + oe_pkg_names)
-    if ret != 0:
-        print("Error: could not get oe packages from status!")
-        exit()
-
-def get_oe_from_input(pkgs):
-    pkg_names = ""
-    for lst in pkgs.split(','):
-        if lst not in pkg_names.split():
-            pkg_names = pkg_names + lst + '\n'
-    f = open(oe_pkg_names, 'w')
-    f.write(pkg_names)
-    f.close()
-
-    ret = os.system(get_files_shell + " " + "runtime_pkgs" + " " + oe_pkg_names)
-    if ret != 0:
-        print("please input correct pkg name which defined in your bb file!")
-        exit()
-    ret = os.system(get_files_shell + " " + "oe" + " " + oe_pkg_names)
-    if ret != 0:
-        print("Error: could not get oe packages from input!")
-        exit()
-
-def get_oe_pkgs():
-    if args.pkg:
-        get_oe_from_input(args.pkg)
     else:
-        get_oe_from_status(status_path)
-
-def read_oe_pkgs(filename):
+        shutil.copyfile(filename,status_copy)
     f = open(filename, 'r')
-    str1 = f.read()
-    lst = str1.strip().split('\n')
-    i = 0
-    list1 = []
-    dic = {}
-       
-    while i < len(lst):
-          if lst[i].split()[0] == info_magic:
-             runtime_pkg = lst[i].split()[1]
-             list1 = []
-             list1.append(lst[i].split()[2])
-             list1.append(lst[i].split()[3])
-             dic1 = {runtime_pkg:list1}
-             dic.update(dic1)
-          else:
-              if lst[i][0] == '\t':
-                 dic[runtime_pkg].append(lst[i][1:])
-          i += 1
-    return dic 
+    pkgs_info = f.read()
+    prefix_len_Package = len("Package: ")
+    prefix_len_OE = len("OE: ")
+    for pkg_info in pkgs_info.split('\n\n'):
+        if "OE:" in pkg_info:
+            recipe_info = pkg_info[pkg_info.find("OE: "):]
+            oe_runtime_pkgs.append((pkg_info[prefix_len_Package:pkg_info.find('\n')],recipe_info[prefix_len_OE:recipe_info.find('\n')]))
 
-def get_oss_pkgs(dic):
-    file_names = ""
+oe_recipe_space_pkgs = dict() # installed: (recipe_space_pkg: recipe)
+oe_pkg_files = dict() # installed: (recipe_space_pkg, files)
+def get_files_from_oepkg():
+    global oe_recipe_space_pkgs
+    global oe_pkg_files
+    # for oe_runtime_pkg,recipe in oe_runtime_pkgs:
+    for oe_runtime_pkg,recipe in oe_runtime_pkgs:
+        if oe_runtime_pkg in pkg_dict:
+            oe_recipe_space_pkgs[pkg_dict[oe_runtime_pkg]] = recipe
 
-    for key in dic:
-        if len(dic[key]) > 2:
-            list1 = dic[key][2:]
-            for f in list1:
-                file_names = file_names + f + '\n'
-    with open(search_file_list, 'w') as file_object:
-         file_object.write(file_names)
-    ret = os.system(get_files_shell + " " + "ubuntu")
-    if ret != 0:
-        print("Error: could not get oss packages from website!")
-        exit()
-
-def read_oss_pkg(filename):
-    dic1 = {}
-    pkg_name = ""
-
-    f = open(filename, 'r')
-    str1 = f.read()
-    lst1 = str1.strip().split('\n')
-    if not lst1[0]:
-        return dic1
-    for lst in lst1:
-        if lst.split()[:-1] != pkg_name:
-            pkg_name = lst.split()[0][:-1]
-        if dic1.setdefault(pkg_name):
-            dic1[pkg_name].append(lst.split()[1])
-        else:
-            temp_list = []
-            temp_list.append(lst.split()[1])
-            dic = {pkg_name:temp_list}
-            dic1.update(dic)
-
-    return dic1
-
-def read_oss_pkgs(filter_file_list, filter_file_list_full, filter_pkg_list, dic1):
-    dic2 = {}
-    temp_list = []
-    flag = False
-    pkg_name = ""
-
-    f1 = open(filter_file_list, 'r')
-    str1 = f1.read()
-    lst1 = str1.strip().split('\n')
-    if lst1[0]:
-        for lst in lst1:
-            for key in dic1:
-                if dic1[key] > 2:
-                    list1 = dic1[key][2:]
-                    for f in list1:
-                        if lst.split()[1] == f:
-                            if dic2.setdefault(key):
-                                dic2[key].append(lst)
-                            else:
-                                temp_list = []
-                                temp_list.append(lst)
-                                dic = {key:temp_list}
-                                dic2.update(dic)
-                            flag = True
-                            break
-                    if flag == True:
-                        flag = False
-                        break
-
-    dic3 = read_oss_pkg(filter_file_list_full)
-    dic4 = read_oss_pkg(filter_pkg_list)
-
-    return dic2, dic3, dic4
-
-def write_pkg_info(head_info, file_name, oe_pkg, oe_list, oss_pkg, oss_list):
-    str1 = ""
-    str1_oe = ""
-    str1_oss = ""
-    if not os.path.isfile(file_name):
-        for lst in oe_list:
-            str1_oe += lst + '\n'
-        str1 = "************%s**************\n" % head_info
-        str1 += "OE package < %s >, file list:\n%s\n" % (oe_pkg, str1_oe)
-        f1 = open(file_name, 'w')
+    util_list_pkg_files = os.popen("oe-pkgdata-util list-pkg-files %s" %(" ".join(list(oe_recipe_space_pkgs.keys())))).read()
+    if util_list_pkg_files.rfind(util_location_word):
+        pkg_files = util_list_pkg_files[util_list_pkg_files.rfind(util_location_word)+len(util_location_word)+1:-1].split('\n')
     else:
-        f1 = open(file_name, 'r+')
-        old = f1.read()
-        f1.seek(0)
-        str1 = "************%s**************\n" % head_info
-        f1.write(str1)
-        f1.write(old)
-        str1 = ""
-    for lst in oss_list:
-        str1_oss += lst + '\n'
-    str1 += "OSS package < %s >, file list:\n%s\n" % (oss_pkg, str1_oss)
-    f1.write(str1)
-    f1.close()
+        pkg_files = util_list_pkg_files[:-1].split('\n')
 
-def write_bbappend_alternatives(bb_name):
-    bbappend_name = "update-alternatives/config/bbappend/" + bb_name + "_%.bbappend"
-    if not os.path.isfile(bbappend_name):
-        f1 = open(bbappend_name, 'w')
-        str1 = "# config update-alternatives for %s\nrequire update-alternatives/%s.inc\n\n" % (bb_name, bb_name)
-        f1.write(str1)
-        f1.close()
-
-def write_inc_alternatives(conf, list1, list2=None, dic3=None, count_list=None):
-    inc_name = "update-alternatives/config/inc/%s.inc" % list1[1]
-    if not os.path.isfile(inc_name):
-        f2 = open(inc_name, 'w')
-        str2 = "# use update-alternatives mechanism\ninherit update-alternatives-ubuntu\n\n"
-        f2.write(str2)
-        f2.close()
-    alternative = " "
-    f3 = open(inc_name, 'a')
-    str3 = '# set update-alternatives symbolic link path and real target path for %s package\n' % list1[0]
-
-    if conf == "conflict_file":
-        #for lst in list2:
-        lst_t = []
-        for lst in list2:
-            lst_t.append(lst.split()[1])
-        lst_t = sorted(list(set(lst_t)))
-        for lst in lst_t:
-            alternative += os.path.basename(lst) + " "
-        for lst in lst_t:
-            str3 += 'ALTERNATIVE_LINK_NAME[%s] = "%s"\n\n' % (os.path.basename(lst), lst)
-        oe_file = sorted(list1[2:])
-        flag = False
-        for lst in oe_file:
-            for key in dic3:
-                if lst in dic3[key]:
-                    flag = True
-            if os.path.basename(lst) in alternative.split():
-                flag = True
-            if flag == True:
-                flag = False
-                continue
-            for key in dic3:
-                for lst2 in dic3[key]:
-                    if os.path.basename(lst) == os.path.basename(lst2):
-                        alternative += os.path.basename(lst) + " "
-                        str3 += 'ALTERNATIVE_LINK_NAME[%s] = "%s"\n' % (os.path.basename(lst), lst2)
-                        str3 += 'ALTERNATIVE_TARGET_%s[%s] = "%s"\n\n' % (list1[0], os.path.basename(lst), lst)
-                        flag = True
-                if flag == True:
-                    flag = False
-                    break
-    elif conf == "conflict_pkg":
-        for lst in count_list:
-            alternative += os.path.basename(lst.split()[0]) + " "
-            str3 += 'ALTERNATIVE_LINK_NAME[%s] = "%s"\n' % (os.path.basename(lst.split()[0]), lst.split()[1])
-            str3 += 'ALTERNATIVE_TARGET_%s[%s] = "%s"\n\n' % (list1[0], os.path.basename(lst.split()[0]), lst.split()[0])
-
-    str4 = '# set update-alternatives priority for %s package\n' % list1[0]
-    str4 += 'ALTERNATIVE_PRIORITY_%s = "100"\n\n' % list1[0]
-    str4 += '# set update-alternatives register name for %s package\n' % list1[0]
-    str4 += 'ALTERNATIVE_%s = "%s"\n\n' % (list1[0], alternative.strip())
-    f3.write(str4)
-    f3.write(str3)
-    f3.close()
-
-def write_alternatives(key, list1, list2, dic3):
-    inc_name = "update-alternatives/config/inc/%s.inc" % list1[1]
-    pkg_name = "update-alternatives/config/pkg/%s.pkg" % list1[1]
-
-    # write pkg information
-    conflict_pkg = ""
-    for lst in list2:
-        if not conflict_pkg == lst.split()[0]:
-            conflict_pkg = lst.split()[0]
-            head_info = "File Conflict < %s >" % conflict_pkg[:-1]
-            write_pkg_info(head_info, pkg_name, key, list1[2:], conflict_pkg[:-1], dic3[conflict_pkg[:-1]])
-
-    # write bbappend information
-    write_bbappend_alternatives(list1[1])
-
-    # write inc information
-    write_inc_alternatives("conflict_file", list1, list2, dic3)
-
-
-def write_pkg(key, list1, list4):
-    pkg_name = "update-alternatives/config/pkg/%s.pkg" % list1[1]
-    bbappend_name = "update-alternatives/config/bbappend/" + list1[1] + "_%.bbappend"
-
-    # write pkg information
-    head_info = "Pkg Conflict < %s >" % key
-    write_pkg_info(head_info, pkg_name, key, list1[2:], key, list4)
-
-    #count conflict file
-    flist = list1[2:]
-    count = ""
-    count_list = []
-    for lst in flist:
-        for lst2 in list4:
-            if os.path.basename(lst) == os.path.basename(lst2):
-                count = lst + ' ' + lst2
-                count_list.append(count)
-                break
-    if len(count_list) > 0:
-        write_bbappend_alternatives(list1[1])
-        write_inc_alternatives("conflict_pkg", list1, None, None, count_list)
-    else:
-        f1 = open(bbappend_name, 'a')
-        str1 = 'PKG_%s = "%s"' % (list1[0], 'qti-' + list1[0])
-        f1.write(str1)
-        f1.close()
-
-def write_ubuntubase():
-    file_pkg = "update-alternatives/config/pkg"
-    file_ubase = "update-alternatives/config/ubuntu-base"
-    for root, dirs, files in os.walk(file_pkg, topdown=False):
-        for name in files:
-            pkgs = ""
-            base_name = name[:-3] + 'base'
-            f1 = open(os.path.join(root, name), 'r')
-            str1 = f1.read()
-            lst1 = str1.strip().split('\n')
-            for lst in lst1:
-                if "File Conflict" in lst or "Pkg Conflict" in lst:
-                    ret = os.system(get_files_shell + " " + "check-install" + " " + lst.split()[3])
-                    if ret == 0 and lst.split()[3] not in pkgs.split():
-                        pkgs = pkgs + lst.split()[3] + '\n'
-            f2 = open(os.path.join(file_ubase, base_name), 'w')
-            f2.write(pkgs)
-
-def analyze_show(dic1, dic2, dic4):
-    file_list = []
-    pkg_list = []
-    file_conf = "update-alternatives/config"
-    for root, dirs, files in os.walk(file_conf, topdown=False):
-        for name in files:
-            f1 = open(os.path.join(root, name), 'r')
-            str1 = f1.read()
-            lst1 = str1.strip().split()
-            for lst in lst1:
-                if "ALTERNATIVE_PRIORITY_" in lst:
-                    file_list.append(lst[len("ALTERNATIVE_PRIORITY_"):])
-                elif "PKG_" in lst:
-                    pkg_list.append(lst[len("PKG_"):])
-
-    if not file_list and not pkg_list:
-        print("\n\n"
-              "###################################\n"
-              "########### No Conflict ###########\n"
-              "###################################\n\n")
-        return
-    if file_list:
-        print("\n\n"
-              "###################################\n"
-              "########## File Conflict ##########\n"
-              "###################################\n%s\n" % file_list)
-    if pkg_list:
-        print("\n\n"
-              "###################################\n"
-              "######## Pkg Name Conflict ########\n"
-              "###################################\n%s\n" % pkg_list)
-
-def write_config(dic1, dic2, dic3, dic4):
-    for key in dic1:
-        if dic2.setdefault(key) == None and dic4.setdefault(key) == None:
+    temp_files = ""
+    temp_pkg = pkg_files[0]
+    for item in pkg_files:
+        if "RPROVIDES" in item:
             continue
-        elif dic2.setdefault(key):
-            write_alternatives(key, dic1[key], dic2[key], dic3)
-        elif dic4.setdefault(key):
-            write_pkg(key, dic1[key], dic4[key])
-    write_ubuntubase()
-    analyze_show(dic1, dic2, dic4)
+        if ":" in item:
+            oe_pkg_files[temp_pkg[:-1]] = temp_files
+            temp_pkg = item
+            temp_files = ""
+        elif "\t" in item:
+            temp_files = item[1:] + " " + temp_files
+    del oe_pkg_files['msm-header']
+    del oe_pkg_files['libpython3']
+
+conflict_files = [] #conflict_files
+qcom_specific_files = [] #qcom_specific_files
+conflict_files_dict = dict() #installed: (recipe_space_pkg, conflict_files)
+def apt_file_filter(file_location):
+    global conflict_files
+    global qcom_specific_files
+    global lock
+    # file_location is from the actual packages
+    ele = file_location[file_location.rfind('/')+1:]
+    if "/opt/qti/" in file_location or ".debug" in file_location:
+        print("Skipping %s" %file_location)
+        return
+
+    try:
+        html = requests.get("https://packages.ubuntu.com/search?suite=%s&arch=arm64&searchon=contents&keywords=%s" %(version,ele),verify=False).text
+    except requests.exceptions.RequestException as e:
+        print("Some Ambiguous Exception:", e)
+    except requests.exceptions.ConnectionError as ece:
+        print("Connection Error:", ece)
+    except requests.exceptions.Timeout as et:
+        print("Timeout Error:", et)
+
+    if "Sorry, your search gave no results" in html:
+        print("Skipping %s" %file_location)
+        return
+    else:
+        files_maybe = re.findall('\"file\">(.*?)<', html) # files_maybe is from the ubuntu(aarch64-linux-gnu)
+        if file_location[:file_location.rfind('/')+1] in files_maybe:
+            lock.acquire()
+            conflict_files.append(file_location)
+            print("%s need to alternative" %file_location)
+            lock.release()
+        for file_maybe in files_maybe:
+            file_maybe_split = file_maybe[1:].split("/")
+            file_location_split = file_location[1:file_location.rfind('/')].split("/")
+            diff1 = set(file_maybe_split).difference(set(file_location_split))
+            # diff2 = set(file_location_split).difference(set(file_maybe_split))
+            # if "".join(diff1) == "aarch64-linux-gnu" and "".join(diff2) == "":
+            if "".join(diff1) == "aarch64-linux-gnu":
+                lock.acquire()
+                conflict_files.append(file_location)
+                conflict_files.append(file_maybe + ele)
+                qcom_specific_files.append(file_location)
+                print("%s need to alternative" %(file_maybe + ele))
+                print("%s need to qcom_specific alternative" %(file_location))
+                lock.release()
+
+def fitler_pkg_files():
+    global conflict_files_dict
+    global conflict_files
+    for item in oe_pkg_files.items():
+        conflict_files = []
+        threads = []
+        for file_location in item[1][:-1].split(" "):
+            t1 = Thread(target=apt_file_filter, args=(file_location,))
+            threads.append(t1)
+            t1.start()
+        for t in threads:
+            t.join()
+        conflict_files_dict[item[0]] = conflict_files
+
+def feed_ua_configuration():
+    conflict_flag = 0
+    qcom_specific = " ".join(qcom_specific_files)
+    for item in conflict_files_dict.items():
+        if not item[1]:
+            continue
+        else:
+            conflict_flag = 1
+            output_inc = inc_files_location + oe_recipe_space_pkgs[item[0]] + ".inc"
+            output_bbappend = bbappend_files_location + oe_recipe_space_pkgs[item[0]] + "_%.bbappend"
+            f2 = open(output_bbappend, 'w+')
+            if not os.path.getsize(output_bbappend):
+                f2.write("# config update-alternatives for %s\n" %oe_recipe_space_pkgs[item[0]])
+                f2.write("require  update-alternatives/%s" %oe_recipe_space_pkgs[item[0]] + ".inc")
+            f2.close()
+            f1 = open(output_inc, 'a+')
+            if not os.path.getsize(output_inc):
+                f1.write("# use update-alternatives mechanism\n")
+                f1.write("inherit %s\n" %mechanism_name)
+            f1.write("\n")
+            f1.write("# set update-alternatives priority for \"%s\" package\n" %item[0])
+            f1.write("ALTERNATIVE_PRIORITY_%s = \"100\"\n" %item[0])
+            f1.write("\n")
+            file_list = ""
+            for file_config in item[1]:
+                file_list = file_list + " " + file_config[file_config.rfind('/')+1:]
+            f1.write("# set update-alternatives register name for \"%s\" package\n" %item[0])
+            f1.write("ALTERNATIVE_%s = \"%s\"\n" %(item[0], " ".join(set(file_list.split(" ")))))
+            f1.write("\n")
+            f1.write("# set update-alternatives symbolic link path or real target path for \"%s\" package\n" %item[0])
+            file_list = ""
+            for ua_file in item[1]:
+                if ua_file in qcom_specific:
+                    f1.write("QTI_SEPECIFIC_LINK[%s] = \"%s\"\n" %(ua_file[ua_file.rfind('/')+1:], ua_file))
+                    file_list = file_list + " " + ua_file
+                    continue
+                if not ua_file[ua_file.rfind('/')+1:] in file_list:
+                    file_list = file_list + " " + ua_file
+                f1.write("ALTERNATIVE_LINK_NAME[%s] = \"%s\"\n" %(ua_file[ua_file.rfind('/')+1:], ua_file))
+                f1.write("\n")
+            f1.write("# set FILES for \"%s\" package\n" %item[0])
+            f1.write("FILES_%s += \"%s\"\n" %(item[0],file_list))
+            f1.write("\n")
+            f1.close()
+    if not conflict_flag:
+        print("\n")
+        print("----------------------------------------------------\n")
+        print("-------- Pass checking, Not Conflict here :) -------\n")
+        print("----------------------------------------------------\n")
+    else:
+        print("\n")
+        print("-------------------------------------------------- ------------\n")
+        print(" Finish checking, output is in \"update-alternatives/config/\" \n")
+        print("-------------------------------------------------- ------------\n")
+
+def feed_rm_configuration():
+    conflict_files_list = list(conflict_files_dict.values())
+    qcom_specific = " ".join(qcom_specific_files)
+    while [] in conflict_files_list:
+        conflict_files_list.remove([])
+    f4 = open(rm_files_location + "conflict_files.list", 'w+')
+    f4.write("# Confilct files will be removed in rootfs at do_rootfs.\n")
+    f4.write("CONFLICT_FILES += \"  \\\n")
+    for item_files in conflict_files_list:
+        for item_file in item_files:
+            if not item_file in qcom_specific:
+                f4.write("                  %s  \\\n" %item_file)
+    f4.write("                  \"\n")
+    f4.close()
 
 def create_prop_folder():
-    if os.path.lexists("update-alternatives/config/pkg"):
-        shutil.rmtree("update-alternatives/config/pkg")
     if os.path.lexists("update-alternatives/config/bbappend"):
         shutil.rmtree("update-alternatives/config/bbappend")
     if os.path.lexists("update-alternatives/config/inc"):
         shutil.rmtree("update-alternatives/config/inc")
-    if os.path.lexists("update-alternatives/config/ubuntu-base"):
-        shutil.rmtree("update-alternatives/config/ubuntu-base")
-    if not os.path.lexists("update-alternatives/config/log"):
-        os.makedirs("update-alternatives/config/log")
-    os.makedirs("update-alternatives/config/pkg")
+    if os.path.lexists("update-alternatives/config/rm"):
+        shutil.rmtree("update-alternatives/config/rm")
     os.makedirs("update-alternatives/config/bbappend")
     os.makedirs("update-alternatives/config/inc")
-    os.makedirs("update-alternatives/config/ubuntu-base")
+    os.makedirs("update-alternatives/config/rm")
 
 if __name__ == '__main__':
-    start = time()
+    # start = time()
+    urllib3.disable_warnings()
     create_prop_folder()
-    get_oe_pkgs()
-    dic1 = read_oe_pkgs(oe_file_list)
-    get_oss_pkgs(dic1)
-    dic2, dic3, dic4 = read_oss_pkgs(filter_file_list, filter_file_list_full, filter_pkg_list, dic1)
-    write_config(dic1, dic2, dic3, dic4)
-    end = time()
-    print('Success !!!, Running time: %s Seconds'%(end-start))
+    get_translate_dict_with_util()
+    get_oepkg_from_status(status_path)
+    get_files_from_oepkg()
+    fitler_pkg_files()
+    feed_ua_configuration()
+    # feed_rm_configuration()
+

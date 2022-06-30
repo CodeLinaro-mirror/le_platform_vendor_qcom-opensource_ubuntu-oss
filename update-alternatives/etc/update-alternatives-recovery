@@ -30,37 +30,21 @@
 post_path="/var/lib/dpkg/info"
 cmd_list=`grep 'update-alternatives --install' ${post_path} -r | grep qti-`
 
-cmd_run=""
-cmd_num=0
 for cmd in $cmd_list
 do
-    if [ $cmd_num -gt 7 ];then
-        eval ${cmd_run}" &"
-        cmd_run=""
-        cmd_num=0
+    if [[ ${cmd:0-9:9} == "postinst:" ]];then
+        LINE_FILE=1
+        continue
     fi
-    let cmd_num++
-    if [ $cmd_num -ne 1 ];then
-        cmd_run=${cmd_run}${cmd}" "
+    if [[ ${cmd:0-9:9} != "postinst:" ]] && [ $LINE_FILE -eq 1 ];then
+        let cmd_num++
+        cmd_run=${cmd_run}" "${cmd}
+        if [ $cmd_num -gt 5 ];then
+            cmd_num=0
+            LINE_FILE=0
+            eval ${cmd_run}" &"
+            cmd_run=""
+        fi
     fi
 done
-eval ${cmd_run}" &"
 wait
-
-#Remove the specified files for package change after upgrade or re-install
-rm_conf_file_list=`find /opt/qti/update-alternatives -name "*.conf"`
-
-rm_files_for_qti_packages_config ()
-{
-    for conf_file in ${rm_conf_file_list[@]}; do
-
-        while read line
-        do
-            if [ -f ${line} ]; then
-                rm ${line}
-            fi
-        done < ${conf_file}
-    done
-}
-
-rm_files_for_qti_packages_config
