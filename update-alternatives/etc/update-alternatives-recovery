@@ -27,24 +27,16 @@
 # OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN
 # IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-post_path="/var/lib/dpkg/info"
-cmd_list=`grep 'update-alternatives --install' ${post_path} -r | grep qti-`
+postinstall_path="/var/lib/dpkg/info"
+grep 'update-alternatives --install' ${postinstall_path} -r | grep qti- | awk '{$1=""; print $0}' > /data/alternative_cmd
 
-for cmd in $cmd_list
+while read cmd
 do
-    if [[ ${cmd:0-9:9} == "postinst:" ]];then
-        LINE_FILE=1
-        continue
-    fi
-    if [[ ${cmd:0-9:9} != "postinst:" ]] && [ $LINE_FILE -eq 1 ];then
-        let cmd_num++
-        cmd_run=${cmd_run}" "${cmd}
-        if [ $cmd_num -gt 5 ];then
-            cmd_num=0
-            LINE_FILE=0
-            eval ${cmd_run}" &"
-            cmd_run=""
-        fi
-    fi
-done
+	link_path=`echo $cmd | awk -F " " '{print $3}'`
+	if [ ! -d ${link_path%/*} ];then
+		mkdir -p ${link_path%/*}
+	fi
+	eval ${cmd}" &"
+done < /data/alternative_cmd
 wait
+
