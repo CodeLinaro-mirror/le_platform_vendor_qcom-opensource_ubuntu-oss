@@ -54,6 +54,7 @@ parser.add_argument('--pkg', type=str, default = None, help='input pkg name whic
 args = parser.parse_args()
 
 status_path = "./tmp-glibc/work/qrb5165_rb5-oe-linux/qti-ubuntu-robotics-image/1.0-r0/rootfs/var/lib/dpkg/status"
+rootfs_path = "./tmp-glibc/work/qrb5165_rb5-oe-linux/qti-ubuntu-robotics-image/1.0-r0/rootfs"
 status_copy = "./update-alternatives/config/status"
 inc_files_location = "./update-alternatives/config/inc/"
 rm_files_location = "./update-alternatives/config/rm/"
@@ -67,18 +68,21 @@ pkg_dict=[] # full: (runtime_pkg: recipe_space_pkg)
 def get_translate_dict_with_util():
     global pkg_dict
     util_list_pkgs = os.popen("oe-pkgdata-util list-pkgs").read()
-    if util_list_pkgs.rfind(util_location_word):
+    if util_location_word in util_list_pkgs:
         recipe_space_pkgs = util_list_pkgs[util_list_pkgs.rfind(util_location_word)+len(util_location_word)+1:-1].split('\n')
     else:
-        recipe_space_pkgs = util_list_pkgs[:-1].split('\n')
-    
+        recipe_space_pkgs = util_list_pkgs.split('\n')[:-1]
+    # print("recipe_space_pkgs= %s" %recipe_space_pkgs)
+
     util_lookup_pkg = os.popen("oe-pkgdata-util lookup-pkg %s" %(" ".join(recipe_space_pkgs))).read()
-    if util_lookup_pkg.rfind(util_location_word):
+    if util_location_word in util_lookup_pkg:
         runtime_pkgs = util_lookup_pkg[util_lookup_pkg.rfind(util_location_word)+len(util_location_word)+1:-1].split('\n')
     else:
-        runtime_pkgs = util_lookup_pkg[:-1].split('\n')
+        runtime_pkgs = util_lookup_pkg.split('\n')[:-1]
+    # print("runtime_pkgs= %s" %runtime_pkgs)
 
     pkg_dict = dict(list(zip(runtime_pkgs, recipe_space_pkgs)))
+    # print("pkg_dict= %s" %pkg_dict)
 
 
 oe_runtime_pkgs = [] # installed: (runtime_pkg, recipe)
@@ -96,6 +100,7 @@ def get_oepkg_from_status(filename):
         if "OE:" in pkg_info:
             recipe_info = pkg_info[pkg_info.find("OE: "):]
             oe_runtime_pkgs.append((pkg_info[prefix_len_Package:pkg_info.find('\n')],recipe_info[prefix_len_OE:recipe_info.find('\n')]))
+    # print("oe_runtime_pkgs= %s" %oe_runtime_pkgs)
 
 oe_recipe_space_pkgs = dict() # installed: (recipe_space_pkg: recipe)
 oe_pkg_files = dict() # installed: (recipe_space_pkg, files)
@@ -108,10 +113,10 @@ def get_files_from_oepkg():
             oe_recipe_space_pkgs[pkg_dict[oe_runtime_pkg]] = recipe
 
     util_list_pkg_files = os.popen("oe-pkgdata-util list-pkg-files %s" %(" ".join(list(oe_recipe_space_pkgs.keys())))).read()
-    if util_list_pkg_files.rfind(util_location_word):
+    if util_location_word in util_list_pkg_files:
         pkg_files = util_list_pkg_files[util_list_pkg_files.rfind(util_location_word)+len(util_location_word)+1:-1].split('\n')
     else:
-        pkg_files = util_list_pkg_files[:-1].split('\n')
+        pkg_files = util_list_pkg_files.split('\n')[:-1]
 
     temp_files = ""
     temp_pkg = pkg_files[0]
@@ -126,6 +131,7 @@ def get_files_from_oepkg():
             temp_files = item[1:] + " " + temp_files
     del oe_pkg_files['msm-header']
     del oe_pkg_files['libpython3']
+    # print("oe_pkg_files= %s" %oe_pkg_files)
 
 conflict_files = [] #conflict_files
 qcom_specific_files = [] #qcom_specific_files
@@ -136,10 +142,15 @@ def apt_file_filter(file_location):
     global lock
     # file_location is from the actual packages
     ele = file_location[file_location.rfind('/')+1:]
-    if "/opt/qti/" in file_location or ".debug" in file_location:
-        print("Skipping %s" %file_location)
-        return
 
+    if file_location == "":
+        return
+    if "/opt/qti/" in file_location or ".debug" in file_location:
+        return
+    if os.path.islink(rootfs_path + file_location):
+        if "/etc/alternatives" in os.readlink(rootfs_path + file_location) or "/opt/qti/" in os.readlink(rootfs_path + file_location):
+            print("Had configured for %s" %file_location)
+            return
     try:
         html = requests.get("https://packages.ubuntu.com/search?suite=%s&arch=arm64&searchon=contents&keywords=%s" %(version,ele),verify=False).text
     except requests.exceptions.RequestException as e:
@@ -150,15 +161,16 @@ def apt_file_filter(file_location):
         print("Timeout Error:", et)
 
     if "Sorry, your search gave no results" in html:
-        print("Skipping %s" %file_location)
+        # print("Can't find in any Ubuntu package: %s" %file_location)
         return
     else:
         files_maybe = re.findall('\"file\">(.*?)<', html) # files_maybe is from the ubuntu(aarch64-linux-gnu)
-        if file_location[:file_location.rfind('/')+1] in files_maybe:
+        if file_location[:file_location.rfind('/')+1] in files_maybe: #totally match
             lock.acquire()
             conflict_files.append(file_location)
-            print("%s need to alternative" %file_location)
+            print("Totally match, need to alternative for %s" %file_location)
             lock.release()
+            return
         for file_maybe in files_maybe:
             file_maybe_split = file_maybe[1:].split("/")
             file_location_split = file_location[1:file_location.rfind('/')].split("/")
@@ -167,11 +179,10 @@ def apt_file_filter(file_location):
             # if "".join(diff1) == "aarch64-linux-gnu" and "".join(diff2) == "":
             if "".join(diff1) == "aarch64-linux-gnu":
                 lock.acquire()
-                conflict_files.append(file_location)
                 conflict_files.append(file_maybe + ele)
                 qcom_specific_files.append(file_location)
-                print("%s need to alternative" %(file_maybe + ele))
-                print("%s need to qcom_specific alternative" %(file_location))
+                print("%s need to alternative for %s" %(file_maybe + ele,file_location))
+                print("qcom_specific file need to alternative for %s" %(file_location))
                 lock.release()
 
 def fitler_pkg_files():
@@ -278,5 +289,6 @@ if __name__ == '__main__':
     get_files_from_oepkg()
     fitler_pkg_files()
     feed_ua_configuration()
+
     # feed_rm_configuration()
 
