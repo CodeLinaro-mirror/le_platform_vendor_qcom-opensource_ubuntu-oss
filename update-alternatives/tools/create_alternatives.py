@@ -53,8 +53,24 @@ parser = argparse.ArgumentParser(description='create update-alternatives files')
 parser.add_argument('--pkg', type=str, default = None, help='input pkg name which defined in your bb file')
 args = parser.parse_args()
 
-status_path = "./tmp-glibc/work/qrb5165_rb5-oe-linux/qti-ubuntu-robotics-image/1.0-r0/rootfs/var/lib/dpkg/status"
-rootfs_path = "./tmp-glibc/work/qrb5165_rb5-oe-linux/qti-ubuntu-robotics-image/1.0-r0/rootfs"
+# Get the MACHINE
+if os.path.exists('./conf/auto.conf'):
+    with open('./conf/auto.conf') as f:
+        # Read the entire file
+        content = f.read()
+        # Use a regular expression to match the value of MACHINE
+        match = re.search(r'MACHINE\s*\?=\s*"([^"]*)"', content)
+        if match:
+            machine = match.group(1)
+            # Replace the "-" symbol in the string with "_"
+            machine = machine.replace("-", "_")
+            print("MACHINE = %s" %machine)
+else:
+    print("Error: conf/auto.conf do not exit!\nPlease run: bitbake qti-ubuntu-robotics-image")
+    exit()
+
+status_path = "./tmp-glibc/work/%s-oe-linux/qti-ubuntu-robotics-image/1.0-r0/rootfs/var/lib/dpkg/status" %machine
+rootfs_path = "./tmp-glibc/work/%s-oe-linux/qti-ubuntu-robotics-image/1.0-r0/rootfs" %machine
 status_copy = "./update-alternatives/config/status"
 inc_files_location = "./update-alternatives/config/inc/"
 rm_files_location = "./update-alternatives/config/rm/"
