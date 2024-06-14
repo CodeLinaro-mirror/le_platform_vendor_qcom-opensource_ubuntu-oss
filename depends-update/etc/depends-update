@@ -33,11 +33,11 @@ i=0,j=0
 cat ${status_path} | while read line
 do
   let i+=1
-  if [[ "$line" == Depends:* && "$line" != "Depends: libc6 (>= 2.27)" ]];then
+  if [[ "$line" == Depends:* && "$line" != "Depends: libc6 (>= 2.35)" ]];then
     j=$i
   elif [[ "$line" == Package:* ]];then
     j=0
   elif [[ "$line" == OE:* && "$j" != 0 ]];then
-    sed -in "${j}c Depends: libc6 (>= 2.27)" ${status_path}
+    sed -in "${j}c Depends: libc6 (>= 2.35)" ${status_path}
   fi
 done
